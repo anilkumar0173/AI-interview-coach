@@ -1,12 +1,14 @@
 import os
+import time
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from google.genai import errors
 from pydantic import BaseModel, Field, ValidationError
 
 load_dotenv()
 
-MODEL_NAME = "gemini-3.8-flash"
+MODEL_NAME = "gemini-3.5-flash-lite"
 CONTEXT_LIMIT = 8000
 COMPLETION_RESERVE = 1000
 MAX_HISTORY_TOKENS = CONTEXT_LIMIT - COMPLETION_RESERVE
@@ -116,6 +118,19 @@ class InterviewSession:
             while len(self.history) > 2 and self.history[0].role != "user":
                 self.history.pop(0)
 
+    def _generate_with_retry(self, *, contents, config, attempts: int = 3):
+        for attempt in range(attempts):
+            try:
+                return self.client.models.generate_content(
+                    model=MODEL_NAME,
+                    contents=contents,
+                    config=config,
+                )
+            except errors.ServerError:
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(2 ** attempt)
+
     def _safety_check(self, user_input: str) -> tuple[bool, str]:
         # Stage 1: Fast local rule check
         lowered = user_input.lower()
@@ -126,8 +141,7 @@ class InterviewSession:
             return False, "Your answer is too short. Please provide a proper interview response."
 
         # Stage 2: Fast Gemini classifier
-        response = self.client.models.generate_content(
-            model=MODEL_NAME,
+        response = self._generate_with_retry(
             contents=user_input,
             config=types.GenerateContentConfig(
                 system_instruction=(
@@ -157,8 +171,7 @@ class InterviewSession:
                 disable=True
             )
 
-        response = self.client.models.generate_content(
-            model=MODEL_NAME,
+        response = self._generate_with_retry(
             contents=self.history,
             config=types.GenerateContentConfig(**config_args),
         )
